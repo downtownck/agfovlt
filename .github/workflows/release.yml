@@ -77,24 +77,36 @@ jobs:
           $exe = (Resolve-Path dist/AGFO-Vault.exe).Path
           $p = Start-Process -FilePath $exe -ArgumentList '--selftest' -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "EXE oz-testi basarisiz (exit $($p.ExitCode))" }
-      - name: Guncelleyici gercek testi (eski surum acikken EXE degistir)
+      - name: Guncelleyici gercek testi (eski surum acikken EXE degistirme + yeniden baslatma)
         run: |
           $exe = (Resolve-Path dist/AGFO-Vault.exe).Path
-          $t = Join-Path $env:RUNNER_TEMP 'vl-upd'; New-Item -ItemType Directory -Force $t | Out-Null
+          $t = Join-Path $env:RUNNER_TEMP 'vl-upd'
+          New-Item -ItemType Directory -Force $t | Out-Null
           $target = Join-Path $t 'AGFO-Vault.exe'
           Copy-Item -LiteralPath $exe -Destination $target
           (Get-Item -LiteralPath $target).LastWriteTime = (Get-Date).AddDays(-3)
           $before = (Get-Item -LiteralPath $target).LastWriteTimeUtc
-          $old = Start-Process -FilePath $target -ArgumentList '--selftest' -PassThru
-          Start-Sleep -Seconds 6
-          $u = Start-Process -FilePath $exe -ArgumentList @('--apply-update', ('"' + $target + '"'), '--wait-pid', $old.Id) -PassThru
-          Start-Sleep -Seconds 4
+          $env:AGFO_VAULT_HOME = Join-Path $env:RUNNER_TEMP 'vl-home'
+          $old = Start-Process -FilePath $target -PassThru
+          Start-Sleep -Seconds 10
+          $child = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($old.Id)" | Where-Object Name -eq 'AGFO-Vault.exe' | Select-Object -First 1
+          $waitPid = if ($child) { [int]$child.ProcessId } else { $old.Id }
+          Write-Host "old app parent=$($old.Id) wait=$waitPid"
+          if (Get-Process -Id $old.Id -ErrorAction SilentlyContinue) { } else { throw 'old app did not stay running' }
+          $u = Start-Process -FilePath $exe -ArgumentList @('--apply-update', ('"' + $target + '"'), '--wait-pid', $waitPid) -PassThru
+          Start-Sleep -Seconds 5
           if ($u.HasExited) { throw ('updater exited early: ' + $u.ExitCode) }
-          if (-not $old.HasExited) { Stop-Process -Id $old.Id -Force }
+          Stop-Process -Id $waitPid -Force
           if (-not $u.WaitForExit(150000)) { throw 'updater timeout' }
+          $log = Join-Path $env:AGFO_VAULT_HOME 'update-log.txt'
+          if (Test-Path $log) { Get-Content $log }
           if ($u.ExitCode -ne 0) { throw ('updater exit code ' + $u.ExitCode) }
           if ((Get-Item -LiteralPath $target).LastWriteTimeUtc -le $before) { throw 'target was not replaced' }
           if ((Get-FileHash $target).Hash -ne (Get-FileHash $exe).Hash) { throw 'target content differs' }
+          Start-Sleep -Seconds 8
+          $relaunched = @(Get-CimInstance Win32_Process -Filter "Name='AGFO-Vault.exe'" | Where-Object { $_.ExecutablePath -eq $target })
+          Write-Host ('relaunched: ' + $relaunched.Count)
+          if (-not $relaunched.Count) { throw 'new version was not relaunched' }
           Get-Process AGFO-Vault -ErrorAction SilentlyContinue | Stop-Process -Force
       - name: Paketle
         run: |
