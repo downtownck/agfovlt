@@ -1,0 +1,127 @@
+name: Release
+
+# main'e gonderilen kodda vault_core.py VERSION yukselmisse ve vault-vX.Y.Z etiketi yoksa test eder, derler, paketler ve
+# GitHub Release olarak yayinlar:
+#   AGFO-Vault.exe (uygulama ici SESSIZ guncelleme bunu indirir) + AGFO-Vault-vX.Y.Z-Kurulum.zip (Derle-ve-Kur.cmd) + SHA256SUMS.txt
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.d.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: d
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          V=$(sed -n "s/^VERSION = '\([0-9.]*\)'/\1/p" vault_core.py)
+          T="vault-v$V"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$T" > /dev/null 2>&1; then echo "tag=" >> "$GITHUB_OUTPUT"; else echo "tag=$T" >> "$GITHUB_OUTPUT"; fi
+          cat "$GITHUB_OUTPUT"
+
+  linux-tests:
+    needs: detect
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq xvfb python3-tk > /dev/null
+          python -m pip install --quiet 'cryptography>=42,<47' 'tkinterdnd2>=0.4,<1'
+          python -I tests/test_core.py .
+          xvfb-run -a python -I tests/test_gui.py .
+
+  vault:
+    needs: [detect, linux-tests]
+    if: needs.detect.outputs.tag != ''
+    runs-on: windows-latest
+    env: { TAG: '${{ needs.detect.outputs.tag }}' }
+    defaults:
+      run: { shell: pwsh }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Surum / etiket denetimi
+        run: |
+          $v = $env:TAG -replace '^vault-v',''
+          $c = (Select-String -Path vault_core.py -Pattern "^VERSION = '([0-9.]+)'").Matches[0].Groups[1].Value
+          if ($v -ne $c) { throw "Etiket $v ile vault_core.py VERSION $c uyusmuyor" }
+          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Testler (Windows, DPAPI dahil)
+        run: |
+          python -m pip install --quiet --disable-pip-version-check 'cryptography>=42,<47' 'tkinterdnd2>=0.4,<1'
+          python -I tests/test_core.py .
+          python -I tests/test_gui.py .
+      - name: Derle (PyInstaller) + EXE oz-testi
+        run: |
+          $ico = (Resolve-Path assets/agfo-vault.ico).Path
+          python -m pip install --quiet pyinstaller
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name AGFO-Vault `
+            --distpath dist --workpath $env:RUNNER_TEMP/vw --specpath $env:RUNNER_TEMP/vs `
+            --icon $ico --paths . --add-data "$ico;assets" `
+            --hidden-import vault_core --hidden-import vault_update --hidden-import agfo_github_update `
+            --collect-all tkinterdnd2 app.pyw
+          $exe = (Resolve-Path dist/AGFO-Vault.exe).Path
+          $p = Start-Process -FilePath $exe -ArgumentList '--selftest' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "EXE oz-testi basarisiz (exit $($p.ExitCode))" }
+      - name: Guncelleyici gercek testi (eski surum acikken EXE degistir)
+        run: |
+          $exe = (Resolve-Path dist/AGFO-Vault.exe).Path
+          $t = Join-Path $env:RUNNER_TEMP 'vl-upd'; New-Item -ItemType Directory -Force $t | Out-Null
+          $target = Join-Path $t 'AGFO-Vault.exe'
+          Copy-Item -LiteralPath $exe -Destination $target
+          (Get-Item -LiteralPath $target).LastWriteTime = (Get-Date).AddDays(-3)
+          $before = (Get-Item -LiteralPath $target).LastWriteTimeUtc
+          $old = Start-Process -FilePath $target -ArgumentList '--selftest' -PassThru
+          Start-Sleep -Seconds 6
+          $u = Start-Process -FilePath $exe -ArgumentList @('--apply-update', ('"' + $target + '"'), '--wait-pid', $old.Id) -PassThru
+          Start-Sleep -Seconds 4
+          if ($u.HasExited) { throw ('updater exited early: ' + $u.ExitCode) }
+          if (-not $old.HasExited) { Stop-Process -Id $old.Id -Force }
+          if (-not $u.WaitForExit(150000)) { throw 'updater timeout' }
+          if ($u.ExitCode -ne 0) { throw ('updater exit code ' + $u.ExitCode) }
+          if ((Get-Item -LiteralPath $target).LastWriteTimeUtc -le $before) { throw 'target was not replaced' }
+          if ((Get-FileHash $target).Hash -ne (Get-FileHash $exe).Hash) { throw 'target content differs' }
+          Get-Process AGFO-Vault -ErrorAction SilentlyContinue | Stop-Process -Force
+      - name: Paketle
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item dist/AGFO-Vault.exe out/
+          $src = "AGFO-Vault-v$env:VERSION"
+          New-Item -ItemType Directory -Force "pkg/$src" | Out-Null
+          Get-ChildItem . -Force | Where-Object { $_.Name -notin @('dist','__pycache__','.git','.github','pkg','out') } | Copy-Item -Destination "pkg/$src/" -Recurse -Force
+          Get-ChildItem "pkg/$src" -Recurse -Directory -Filter '__pycache__' | Remove-Item -Recurse -Force
+          if (-not (Test-Path "pkg/$src/Derle-ve-Kur.cmd")) { throw 'Derle-ve-Kur.cmd pakette yok' }
+          if (-not (Test-Path "pkg/$src/assets/agfo-vault.ico")) { throw 'Simge pakette yok' }
+          Compress-Archive -Path "pkg/$src" -DestinationPath "out/$src-Kurulum.zip"
+          Get-ChildItem out -File | Where-Object Name -ne 'SHA256SUMS.txt' | ForEach-Object {
+            '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name } | Set-Content out/SHA256SUMS.txt -Encoding ascii
+          Get-Content out/SHA256SUMS.txt
+      - name: Yerel derleme yolu testi (Kurulum ZIP ac -> build_local.ps1)
+        run: |
+          $zip = (Get-ChildItem out -Filter '*-Kurulum.zip' | Select-Object -First 1).FullName
+          $t = Join-Path $env:RUNNER_TEMP 'vl-local'
+          Expand-Archive -LiteralPath $zip -DestinationPath $t -Force
+          $dir = (Get-ChildItem $t -Directory | Select-Object -First 1).FullName
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dir 'packaging\build_local.ps1')
+          if ($LASTEXITCODE) { $l = Join-Path $env:LOCALAPPDATA 'AGFO\Vault\build\last-build.txt'; if (Test-Path $l) { Get-Content $l -Tail 60 }; throw 'build_local.ps1 basarisiz' }
+          if (-not (Test-Path (Join-Path $dir 'dist\AGFO-Vault.exe'))) { throw 'Yerel derleme EXE uretmedi' }
+      - name: Yayinla
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          $notes = ".github/release-notes/$env:TAG.md"
+          if (-not (Test-Path $notes)) { "AGFO Vault $env:VERSION" | Set-Content notes.md; $notes = 'notes.md' }
+          gh release create $env:TAG (Get-ChildItem out -File).FullName --title "AGFO Vault $env:VERSION" --notes-file $notes --target $env:GITHUB_SHA

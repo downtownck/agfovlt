@@ -1,0 +1,3 @@
+@echo off
+powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$d=Join-Path $env:LOCALAPPDATA 'Programs\AGFO-Vault'; $m=Join-Path ([Environment]::GetFolderPath('Programs')) 'AGFO\AGFO Vault.lnk'; $k=Join-Path ([Environment]::GetFolderPath('Desktop')) 'AGFO Vault.lnk'; Get-Process -Name 'AGFO-Vault' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500; Remove-Item -LiteralPath $m,$k -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue; Write-Host 'App removed. Your vault (APPDATA\AGFO\Vault) was kept.'"
+pause
