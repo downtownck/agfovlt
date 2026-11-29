@@ -25,7 +25,7 @@ import sys
 import time
 import uuid
 
-VERSION = '1.0.0'
+VERSION = '1.1.0'
 APP_NAME = 'AGFO Vault'
 IS_WIN = sys.platform == 'win32'
 
@@ -47,6 +47,9 @@ DEFAULT_SETTINGS = {
     'hide_content': False,       # icerik maskeli acilsin
     'clipboard_clear_s': 30,     # 0 = temizleme
     'auto_update_check': True,
+    'run_as_admin': True,        # yonetici olarak ac (yetkili pencerelere yazabilmek icin)
+    'autotype': True,            # Ctrl+Alt+V ile otomatik doldurma
+    'autotype_enter': True,      # sifreden sonra Enter
     'geometry': '',
     'sash': 300,
 }
@@ -848,3 +851,79 @@ def line_value(line: str) -> str:
     if len(s) >= 2 and s[0] == s[-1] and s[0] in '"\'`':
         s = s[1:-1]
     return s
+
+
+# --------------------------------------------------------------------------- otomatik doldurma
+_USER_KEYS = ('username', 'user', 'login', 'email', 'e-mail', 'mail', 'kullanici', 'kullanıcı', 'kullanici adi',
+              'kullanıcı adı', 'kullanici_adi', 'hesap', 'account', 'uid')
+_PASS_KEYS = ('password', 'pass', 'passwd', 'pwd', 'sifre', 'şifre', 'parola', 'secret', 'token', 'api_key',
+              'apikey', 'api key', 'key', 'anahtar')
+_URL_KEYS = ('url', 'uri', 'site', 'host', 'sunucu', 'adres', 'link', 'website')
+
+
+def _fold(s: str) -> str:
+    return (s or '').replace('İ', 'i').replace('I', 'ı').casefold().replace('ı', 'i').strip()
+
+
+def parse_credentials(text: str) -> dict:
+    """Kayit metninden {'username','password','url'} cikarir. Anahtar yoksa tek satirlik icerik sifre sayilir."""
+    out = {'username': '', 'password': '', 'url': ''}
+    plain = []
+    uk = {_fold(k) for k in _USER_KEYS}
+    pk = {_fold(k) for k in _PASS_KEYS}
+    rk = {_fold(k) for k in _URL_KEYS}
+    for line in (text or '').split('\n'):
+        s = line.strip()
+        if not s or s.startswith(('#', '//', ';')):
+            continue
+        m = _KV.match(line)
+        if m and not re.match(r'^https?://', s, re.I):
+            key = _fold(re.sub(r'^\s*export\s+', '', m.group(1)).rstrip(' :=\t'))
+            val = line_value(line)
+            if key in uk and not out['username']:
+                out['username'] = val
+            elif key in pk and not out['password']:
+                out['password'] = val
+            elif key in rk and not out['url']:
+                out['url'] = val
+            continue
+        plain.append(line_value(line))
+    if not out['password'] and not out['username'] and len(plain) == 1:
+        out['password'] = plain[0]
+    return out
+
+
+def autotype_rank(title: str, entries) -> list:
+    """Pencere basligina gore kayitlari siralar (eslesenler once). Eslesme: ad/url/kategori kelimeleri baslikta gecer."""
+    t = _fold(title)
+    scored = []
+    for e in entries:
+        score = 0
+        name = _fold(e.get('name', ''))
+        words = [w for w in re.split(r'[^0-9a-zA-Zçğıöşüİ]+', name) if len(w) >= 3]
+        if name and name in t:
+            score += 10
+        score += sum(2 for w in words if w in t)
+        host = _fold(_host_label(parse_credentials(e.get('content', '')).get('url', '')) or '')
+        parts = host.split('.')
+        if len(parts) >= 2 and not host.replace('.', '').isdigit():
+            host = parts[-2] if len(parts[-1]) > 1 else host
+        if host and len(host) >= 3 and host in t:
+            score += 6
+        scored.append((-score, _fold(e.get('name', '')), e))
+    scored.sort(key=lambda x: (x[0], x[1]))
+    return [e for _, _, e in scored]
+
+
+def autotype_sequence(creds: dict, enter: bool = True) -> list:
+    """Yazma adimlari: kullanici adi, Tab, sifre, (Enter). Sadece sifre varsa yalniz sifre."""
+    seq = []
+    if creds.get('username'):
+        seq.append(('text', creds['username']))
+        if creds.get('password'):
+            seq.append(('key', 'tab'))
+    if creds.get('password'):
+        seq.append(('text', creds['password']))
+    if seq and enter:
+        seq.append(('key', 'enter'))
+    return seq

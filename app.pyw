@@ -25,6 +25,7 @@ from tkinter import filedialog, messagebox, ttk  # noqa: E402
 
 import vault_core as core  # noqa: E402
 import vault_update as upd  # noqa: E402
+import vault_win as win  # noqa: E402
 
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD  # type: ignore
@@ -240,6 +241,11 @@ class App:
         self.q = queue.Queue()
         self.main = None
         self.lockf = None
+        self.elevated = win.is_elevated()
+        self.hk = None
+        self.hk_target = 0
+        self.hk_time = 0.0
+        self.picker = None
 
         r = self.root
         r.title(TITLE)
@@ -262,6 +268,9 @@ class App:
         r.after(100, self._poll)
         r.after(5000, self._tick)
         self.show_lock()
+        if self.elevated:
+            self._allow_drop()
+        self.start_hotkey()
 
     # ---- genel
     def _styles(self):
@@ -430,12 +439,20 @@ class App:
             self.set_status('Uyarı: kasa Windows hesabına bağlı değil.', WARN)
         if FROZEN and self.cfg.get('auto_update_check', True):
             self.gh_check(force=False)
+        if self.hk_target and time.monotonic() - self.hk_time < 90:
+            hw, self.hk_target = self.hk_target, 0
+            if win.window_alive(hw) or not IS_WIN:
+                self.root.after(150, lambda: self.open_picker(hw))
+        elif self.cfg.get('autotype') and self.hk is not None and not self.hk.ok and IS_WIN:
+            self.set_status('Ctrl+Alt+V kısayolu başka bir uygulamada kullanımda.', WARN)
+        self.hk_target = 0
 
     def lock(self):
         if self.vault is None:
             return
         self.flush_save()
         self._clear_clip_now()
+        self.close_picker()
         try:
             self.vault.lock()
         finally:
@@ -522,7 +539,8 @@ class App:
         self.status_lbl.pack(side='left', fill='x', expand=True)
         self.upd_lbl = tk.Label(sb, text='', bg=BG, fg=ACCENT, font=('Segoe UI', 9, 'bold'), cursor='hand2')
         self.upd_lbl.bind('<Button-1>', lambda e: self.gh_update())
-        tk.Label(sb, text='v' + VERSION, bg=BG, fg=MUTED, font=('Segoe UI', 8)).pack(side='right')
+        tk.Label(sb, text=('Yönetici · ' if self.elevated else '') + 'v' + VERSION, bg=BG,
+                 fg=WARN if self.elevated else MUTED, font=('Segoe UI', 8)).pack(side='right')
 
         for seq, fn in (('<Control-n>', self.new_entry), ('<Control-o>', self.add_files), ('<Control-l>', self.lock),
                         ('<Control-s>', self.save_now), ('<Control-h>', self.toggle_hidden),
@@ -875,8 +893,10 @@ class App:
             return
         if not messagebox.askyesno(TITLE, '"%s" betiği %s ile çalıştırılacak.\n\n'
                                    'İçerik geçici bir dosyaya yazılıp çalıştırılacak, sonra güvenli silinecek. '
-                                   'Betiğin ne yaptığından emin ol. Devam edilsin mi?'
-                                   % (e['name'], core.RUNNABLE_EXT[ext]), icon='warning', parent=self.root):
+                                   'Betiğin ne yaptığından emin ol. Devam edilsin mi?%s'
+                                   % (e['name'], core.RUNNABLE_EXT[ext],
+                                      '\n\nDikkat: Vault yönetici modunda; betik de YÖNETİCİ yetkisiyle çalışır.'
+                                      if self.elevated else ''), icon='warning', parent=self.root):
             return
         try:
             script = core.write_run_script(e, ext)
@@ -1172,11 +1192,17 @@ class App:
         row(2, 'Simge durumunda kilitle', ttk.Checkbutton(body, variable=v_min))
         row(3, 'İçerik gizli açılsın', ttk.Checkbutton(body, variable=v_hide))
         row(4, 'Güncellemeleri denetle', ttk.Checkbutton(body, variable=v_upd))
+        v_adm = tk.BooleanVar(value=bool(self.cfg.get('run_as_admin', True)))
+        v_at = tk.BooleanVar(value=bool(self.cfg.get('autotype', True)))
+        v_ent = tk.BooleanVar(value=bool(self.cfg.get('autotype_enter', True)))
+        row(5, 'Yönetici olarak aç', ttk.Checkbutton(body, variable=v_adm))
+        row(6, 'Ctrl+Alt+V ile doldur', ttk.Checkbutton(body, variable=v_at))
+        row(7, 'Doldurunca Enter bas', ttk.Checkbutton(body, variable=v_ent))
         tk.Label(body, text='Windows hesabına bağlı: %s' % ('Evet' if self.vault.bound else 'Hayır'),
-                 bg=PANEL, fg=OK_C if self.vault.bound else WARN, font=('Segoe UI', 9)).grid(row=5, column=0, columnspan=2, sticky='w', pady=(8, 0))
+                 bg=PANEL, fg=OK_C if self.vault.bound else WARN, font=('Segoe UI', 9)).grid(row=8, column=0, columnspan=2, sticky='w', pady=(8, 0))
 
         acts = tk.Frame(body, bg=PANEL)
-        acts.grid(row=6, column=0, columnspan=2, sticky='ew', pady=(14, 0))
+        acts.grid(row=9, column=0, columnspan=2, sticky='ew', pady=(14, 0))
         for i, (t, c) in enumerate((('PIN değiştir', self.change_pin), ('Yedek al', self.backup_export),
                                     ('Yedekten yükle', self.backup_import), ('Güncelleme denetle', lambda: self.gh_check(True)),
                                     ('Veri klasörü', self.open_data_dir))):
@@ -1191,8 +1217,15 @@ class App:
             self.cfg['lock_on_minimize'] = bool(v_min.get())
             self.cfg['hide_content'] = bool(v_hide.get())
             self.cfg['auto_update_check'] = bool(v_upd.get())
+            was_admin = bool(self.cfg.get('run_as_admin', True))
+            self.cfg['run_as_admin'] = bool(v_adm.get())
+            self.cfg['autotype'] = bool(v_at.get())
+            self.cfg['autotype_enter'] = bool(v_ent.get())
             core.save_settings(self.cfg)
+            self.start_hotkey()
             w.destroy()
+            if was_admin != self.cfg['run_as_admin']:
+                messagebox.showinfo(TITLE, 'Yönetici modu bir sonraki açılışta uygulanır.', parent=self.root)
         bar = tk.Frame(w, bg=PANEL, padx=20)
         bar.pack(fill='x', pady=(0, 16))
         ttk.Button(bar, text='Kapat', command=w.destroy).pack(side='right')
@@ -1201,6 +1234,158 @@ class App:
         w.update_idletasks()
         w.geometry('+%d+%d' % (self.root.winfo_rootx() + 80, self.root.winfo_rooty() + 60))
         w.grab_set()
+
+    # ---- otomatik doldurma
+    def _allow_drop(self):
+        try:
+            self.root.update_idletasks()
+            win.allow_drop(int(self.root.winfo_id()))
+            win.allow_drop(int(self.root.wm_frame(), 16))
+        except Exception:
+            pass
+
+    def start_hotkey(self):
+        if self.hk is not None:
+            self.hk.stop()
+            self.hk = None
+        if not (IS_WIN and self.cfg.get('autotype', True)):
+            return
+        hk = win.HotkeyListener(win.VK_V, win.MOD_CONTROL | win.MOD_ALT, self._hotkey_thread)
+        hk.start()
+        self.hk = hk
+
+    def _hotkey_thread(self):
+        hwnd = win.foreground_window()           # kisayol basildigi andaki pencere
+        self.q.put(lambda: self.on_hotkey(hwnd))
+
+    def _is_own_window(self, hwnd):
+        return bool(hwnd) and win.window_pid(hwnd) == os.getpid()
+
+    def on_hotkey(self, hwnd):
+        if self._is_own_window(hwnd):
+            if self.picker is not None:
+                self.picker.lift()
+                self.picker.focus_force()
+            return
+        if self.vault is None:
+            self.hk_target, self.hk_time = hwnd, time.monotonic()
+            self.root.deiconify()
+            self.root.lift()
+            win.force_foreground(int(self.root.wm_frame(), 16))
+            return
+        self.open_picker(hwnd)
+
+    def close_picker(self):
+        if self.picker is not None:
+            try:
+                self.picker.destroy()
+            except tk.TclError:
+                pass
+            self.picker = None
+
+    def open_picker(self, hwnd):
+        if self.vault is None:
+            return
+        self.close_picker()
+        title = win.window_title(hwnd) if hwnd else ''
+        pk = tk.Toplevel(self.root)
+        self.picker = pk
+        pk.title('AGFO Vault · Doldur')
+        pk.configure(bg=PANEL)
+        pk.attributes('-topmost', True)
+        pk.resizable(False, False)
+        box = tk.Frame(pk, bg=PANEL, padx=14, pady=12)
+        box.pack(fill='both', expand=True)
+        tk.Label(box, text=('Hedef: ' + title[:60]) if title else 'Hedef: önceki pencere', bg=PANEL, fg=MUTED,
+                 font=('Segoe UI', 9), anchor='w').pack(fill='x')
+        qv = tk.StringVar()
+        ent = ttk.Entry(box, textvariable=qv, width=44)
+        ent.pack(fill='x', pady=(6, 6))
+        lb = tk.Listbox(box, height=8, width=44, activestyle='none', exportselection=False, bd=0,
+                        highlightthickness=1, highlightbackground=BORDER, selectbackground=SEL,
+                        selectforeground=FG, font=UI)
+        lb.pack(fill='both')
+        shown = []
+
+        def fill(*_a):
+            needle = qv.get().strip().casefold()
+            ranked = core.autotype_rank(title, [e for e in self.vault.entries if core.parse_credentials(e.get('content', '')).get('password')
+                                                or core.parse_credentials(e.get('content', '')).get('username')])
+            shown[:] = [e for e in ranked if not needle or needle in (e['name'] + ' ' + (e.get('category') or '')).casefold()]
+            lb.delete(0, 'end')
+            for e in shown:
+                lb.insert('end', '%s  ·  %s' % (e['name'], e.get('category') or ''))
+            if shown:
+                lb.selection_set(0)
+                lb.activate(0)
+
+        def move(d):
+            if not shown:
+                return 'break'
+            cur = lb.curselection()
+            i = max(0, min(len(shown) - 1, (cur[0] if cur else 0) + d))
+            lb.selection_clear(0, 'end')
+            lb.selection_set(i)
+            lb.see(i)
+            return 'break'
+
+        def pick(_e=None):
+            cur = lb.curselection()
+            if cur:
+                self.pick_entry(shown[cur[0]], hwnd)
+            return 'break'
+        qv.trace_add('write', fill)
+        fill()
+        for w in (pk, ent, lb):
+            w.bind('<Escape>', lambda e: (self.close_picker(), 'break')[1])
+        ent.bind('<Down>', lambda e: move(1))
+        ent.bind('<Up>', lambda e: move(-1))
+        ent.bind('<Return>', pick)
+        lb.bind('<Double-Button-1>', pick)
+        lb.bind('<Return>', pick)
+        pk.protocol('WM_DELETE_WINDOW', self.close_picker)
+        pk.update_idletasks()
+        sw, sh = pk.winfo_screenwidth(), pk.winfo_screenheight()
+        pk.geometry('+%d+%d' % ((sw - pk.winfo_reqwidth()) // 2, sh // 4))
+        try:
+            win.force_foreground(int(pk.wm_frame(), 16))
+        except Exception:
+            pass
+        pk.focus_force()
+        ent.focus_set()
+        self._activity()
+
+    def pick_entry(self, entry, hwnd):
+        creds = core.parse_credentials(entry.get('content', ''))
+        seq = core.autotype_sequence(creds, bool(self.cfg.get('autotype_enter', True)))
+        self.close_picker()
+        if not seq:
+            self.set_status('Kayıtta kullanıcı adı / şifre bulunamadı.', WARN)
+            return
+        name = entry['name']
+
+        def fn(post):
+            try:
+                self._type_into(hwnd, seq)
+                post(lambda: self.set_status('"%s" dolduruldu.' % name, OK_C))
+            except Exception as ex:
+                msg = str(ex)
+                post(lambda: self.set_status('Doldurulamadı: %s' % msg, DANGER))
+        self.run_bg(fn)
+
+    def _type_into(self, hwnd, seq):
+        """Hedef pencereyi one getirir, dogrular ve yazar. Yanlis pencereye asla yazmaz."""
+        if not IS_WIN:
+            raise OSError('Doldurma yalnızca Windows\'ta çalışır.')
+        if not hwnd or not win.window_alive(hwnd):
+            raise OSError('Hedef pencere kapanmış.')
+        if not win.focus_window(hwnd):
+            raise OSError('Hedef pencere öne getirilemedi.')
+        win.wait_modifiers_released()
+        time.sleep(0.12)
+        if win.foreground_window() != hwnd:
+            raise OSError('Hedef pencere odağı kaybetti.')
+        win.run_sequence(seq, guard=lambda: win.foreground_window() == hwnd)
 
     def open_data_dir(self):
         try:
@@ -1378,6 +1563,8 @@ class App:
                 self.cfg['geometry'] = self.root.geometry()
             core.save_settings(self.cfg)
             self._clear_clip_now()
+            if self.hk is not None:
+                self.hk.stop()
             if self.vault is not None:
                 self.vault.lock()
                 self.vault = None
@@ -1444,6 +1631,9 @@ def selftest():
         v.lock()
         v2 = core.Vault.open('482913')
         assert v2.entries[0]['content'] == 'API_KEY = abc'
+        if IS_WIN:
+            import ctypes
+            assert ctypes.sizeof(win.INPUT) == win.expected_input_size(), 'INPUT boyutu'
         app = App()
         app.cfg['auto_update_check'] = False
         app._unlocked(v2)
@@ -1483,6 +1673,17 @@ def single_instance() -> bool:
     return True
 
 
+def _release_mutex():
+    global _MUTEX
+    if _MUTEX:
+        try:
+            import ctypes
+            ctypes.windll.kernel32.CloseHandle(_MUTEX)
+        except Exception:
+            pass
+    _MUTEX = None
+
+
 def main():
     argv = sys.argv
     if len(argv) >= 3 and argv[1] == '--apply-update':
@@ -1501,8 +1702,31 @@ def main():
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception:
             pass
+    if '--as-user' in argv:
+        try:
+            want = argv[argv.index('--as-user') + 1]
+        except IndexError:
+            want = ''
+        if want and want.casefold() != win.current_user().casefold():
+            root = tk.Tk()
+            root.withdraw()
+            messagebox.showerror(TITLE, 'Yönetici olarak farklı bir Windows hesabıyla açıldı (%s ≠ %s).\n'
+                                 'Kasa hesaba bağlı olduğu için açılamaz. Ayarlar\'dan "Yönetici olarak aç" '
+                                 'seçeneğini kapatın ya da aynı hesabın yönetici yetkisiyle başlatın.'
+                                 % (win.current_user(), want), parent=root)
+            return 1
     if not single_instance():
         return 0
+    if IS_WIN and '--no-elevate' not in argv and not win.is_elevated():
+        try:
+            run_admin = bool(core.load_settings().get('run_as_admin', True))
+        except Exception:
+            run_admin = False
+        if run_admin:
+            _release_mutex()
+            if win.relaunch_elevated(['--as-user', win.current_user()]):
+                return 0
+            single_instance()                  # UAC reddedildi: yetkisiz devam
     App().mainloop()
     return 0
 

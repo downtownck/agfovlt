@@ -65,6 +65,7 @@ jobs:
           python -m pip install --quiet --disable-pip-version-check 'cryptography>=42,<47' 'tkinterdnd2>=0.4,<1'
           python -I tests/test_core.py .
           python -I tests/test_gui.py .
+          python -I tests/test_win_type.py .
       - name: Derle (PyInstaller) + EXE oz-testi
         run: |
           $ico = (Resolve-Path assets/agfo-vault.ico).Path
@@ -72,7 +73,7 @@ jobs:
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name AGFO-Vault `
             --distpath dist --workpath $env:RUNNER_TEMP/vw --specpath $env:RUNNER_TEMP/vs `
             --icon $ico --paths . --add-data "$ico;assets" `
-            --hidden-import vault_core --hidden-import vault_update --hidden-import agfo_github_update `
+            --hidden-import vault_core --hidden-import vault_update --hidden-import vault_win --hidden-import agfo_github_update `
             --collect-all tkinterdnd2 app.pyw
           $exe = (Resolve-Path dist/AGFO-Vault.exe).Path
           $p = Start-Process -FilePath $exe -ArgumentList '--selftest' -PassThru -Wait

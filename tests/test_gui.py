@@ -180,5 +180,24 @@ assert app.vault.get(oid) is None and len(app.vault.entries) == n_before - 1
 app._merge_backup(core.read_backup(bk, 'yedek-parolasi-1'))
 assert app.vault.get(oid) is not None
 
+
+
+# 8) otomatik doldurma: secici + dizi (yazma taklit edilir)
+typed = {}
+app._type_into = lambda hwnd, seq: typed.update(hwnd=hwnd, seq=seq)
+login = app.vault.add('Örnek Site', 'url: https://ornek.example\nkullanıcı: ayşe\nşifre = gizli-ğüş', 'Web')
+app.open_picker(0)
+pump(app)
+assert app.picker is not None
+app.pick_entry(login, 0)
+wait(app, lambda: 'seq' in typed, 5)
+assert app.picker is None
+assert typed['seq'] == [('text', 'ayşe'), ('key', 'tab'), ('text', 'gizli-ğüş'), ('key', 'enter')], typed
+app.open_picker(0)
+pump(app)
+app.lock()
+pump(app)
+assert app.picker is None, 'kilitlenince secici kapanmali'
+
 app.on_close()
 print('AGFO VAULT GUI OK')

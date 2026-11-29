@@ -59,7 +59,7 @@ try {
     $pyiArgs = @('-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile', '--windowed', '--name', $appName,
                  '--distpath', $dist, '--workpath', (Join-Path $cache 'work'), '--specpath', (Join-Path $cache 'spec'),
                  '--icon', $ico, '--paths', $root, '--add-data', ($ico + ';assets'),
-                 '--hidden-import', 'vault_core', '--hidden-import', 'vault_update', '--hidden-import', 'agfo_github_update',
+                 '--hidden-import', 'vault_core', '--hidden-import', 'vault_update', '--hidden-import', 'vault_win', '--hidden-import', 'agfo_github_update',
                  '--collect-all', 'tkinterdnd2',
                  (Join-Path $root 'app.pyw'))
     if ((Invoke-Native $vpy $pyiArgs) -ne 0) { throw 'PyInstaller build failed.' }

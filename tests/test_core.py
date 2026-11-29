@@ -279,4 +279,30 @@ def settings_roundtrip():
     assert again['auto_lock_min'] == 12 and 'bilinmeyen' not in again
 
 
+@test
+def autotype_helpers():
+    txt = "# not\nurl: https://mail.example.com/x\nKullanıcı Adı: ali@x.com\nŞifre = 'pa ss'\n"
+    cr = c.parse_credentials(txt)
+    assert cr == {'username': 'ali@x.com', 'password': 'pa ss', 'url': 'https://mail.example.com/x'}, cr
+    assert c.parse_credentials('tek-123')['password'] == 'tek-123'
+    assert c.parse_credentials('FOO = abc')['password'] == ''   # bilinmeyen anahtar sifre sayilmaz
+    assert c.parse_credentials('token: xyz')['password'] == 'xyz'
+    assert c.autotype_sequence(cr) == [('text', 'ali@x.com'), ('key', 'tab'), ('text', 'pa ss'), ('key', 'enter')]
+    assert c.autotype_sequence(cr, False)[-1] == ('text', 'pa ss')
+    assert c.autotype_sequence({'password': 'p'}) == [('text', 'p'), ('key', 'enter')]
+    assert c.autotype_sequence({}) == []
+    ents = [{'name': 'Zeta', 'content': 'password=1'}, {'name': 'Example Mail', 'content': txt}]
+    assert c.autotype_rank('Sign in - Example Mail', ents)[0]['name'] == 'Example Mail'
+    assert c.autotype_rank('Hesabim', ents)[0]['name'] == 'Example Mail'   # esitlikte ada gore: E < Z
+    assert c.load_settings()['run_as_admin'] is True and c.VERSION == '1.1.0'
+
+
+@test
+def win_helpers_import():
+    import vault_win as w
+    assert w.unicode_units('a') == (97,) and w.unicode_units('😀') == (0xD83D, 0xDE00)
+    assert w.expected_input_size() in (28, 40)
+    assert w.is_elevated() is False or w.IS_WIN
+
+
 print('OK %d test: %s' % (len(PASSED), ', '.join(PASSED)))

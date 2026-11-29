@@ -31,9 +31,15 @@ Kaldırma: `Kaldir.cmd` (kasa dosyası silinmez).
 | Ctrl+Shift+C | Tümünü kopyala |
 | Ctrl+S | Kaydet |
 | Ctrl+L | Kilitle |
+| Ctrl+Alt+V | Doldur (her uygulamada) |
 | F2 / Del | Yeniden adlandır / sil |
 
 Gizli modda bir satıra çift tıklamak o satırın değerini kopyalar (`ANAHTAR = değer` satırında yalnızca değer). Sağ tık menüsünde *Değeri kopyala*, *Satırı kopyala* vardır.
+
+## Otomatik doldurma
+`Ctrl+Alt+V` ile herhangi bir uygulamadayken seçici açılır (pencere başlığına uyan kayıtlar üstte). Seçilen kaydın `kullanıcı`/`username`/`email` satırı, Tab, `şifre`/`password`/`token` satırı ve Enter hedef pencereye yazılır; pano kullanılmaz. Hedef pencere öne getirilemezse veya odak kaybederse yazma durur. Ayarlar'dan kapatılabilir; Enter basılması ayrıca kapatılabilir.
+
+**Yönetici modu** (Ayarlar → *Yönetici olarak aç*, varsayılan açık): yetkili pencerelere yazabilmek için her açılışta UAC onayı istenir. Sonuçları: Explorer'dan sürükle-bırak çalışmayabilir (*Dosya ekle* kullanın); *Çalıştır* ile açılan betikler yönetici yetkisiyle koşar; farklı bir yönetici hesabıyla onaylanırsa kasa açılmaz (kasa hesaba bağlıdır). `--no-elevate` ile yetkisiz başlatılabilir.
 
 ## Veri
 `%APPDATA%\AGFO\Vault`: `vault.dat` (kasa), `vault.bak` (bir önceki kayıt), `settings.json`, `state.json`.
